@@ -11,6 +11,7 @@ AutoTranslateChannels is an unofficial Vencord userplugin that automatically tra
 - Automatic translation in selected Discord channels
 - **Per-channel outgoing translation:** write in your language and send in the channel's language
 - **Interface language:** English (default), Español, Русский
+- **Channel-name translation:** shows each channel name with its translation next to it
 - Translates channel history as you scroll (not only new messages)
 - Replace the original message with its translation
 - Show the original message on demand
@@ -217,6 +218,10 @@ Right-click a channel → **Send messages in…** and pick a language. From then
 - If the translation fails, the message is **not sent** and your text stays in the chat box, so it is never sent untranslated by accident.
 - Leave the Translate plugin's own global auto-translate (the chat-bar icon) **off**; while it is on, this per-channel option does nothing, to avoid translating twice.
 - Google Translate is the supported provider. Machine translation can sound unnatural, especially into Japanese.
+
+### Translating channel names
+
+Right-click a server icon → **Translate channel names**. Each channel in the list is shown as `original · translation`; hover a truncated name to see both in full. The setting is per server and translations are cached. Category headers are not translated.
 
 ## How translation works
 

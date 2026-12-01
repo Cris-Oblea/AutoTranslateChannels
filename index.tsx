@@ -44,6 +44,7 @@ const STRINGS = {
         channel: "Channel",
         unknownServer: "Unknown server",
         directMessages: "Direct messages",
+        translateChannelNames: "Translate channel names",
     },
     es: {
         translation: "Traducción",
@@ -61,6 +62,7 @@ const STRINGS = {
         channel: "Canal",
         unknownServer: "Servidor desconocido",
         directMessages: "Mensajes directos",
+        translateChannelNames: "Traducir nombres de canales",
     },
     ru: {
         translation: "Перевод",
@@ -78,6 +80,7 @@ const STRINGS = {
         channel: "Канал",
         unknownServer: "Неизвестный сервер",
         directMessages: "Личные сообщения",
+        translateChannelNames: "Переводить названия каналов",
     },
 };
 
@@ -267,7 +270,6 @@ const cache = new Map<string, CachedTranslation>();
 const pending = new Map<string, Promise<TranslationValue>>();
 const queue: Array<{
     key: string;
-    message: Message;
     content: string;
     resolve: (value: TranslationValue) => void;
     reject: (error: unknown) => void;
@@ -538,7 +540,7 @@ function runQueue() {
         const job = queue.shift()!;
         activeTranslations++;
 
-        doTranslation(job.message, job.content, job.key)
+        doTranslation(job.content, job.key)
             .then(job.resolve, job.reject)
             .finally(() => {
                 activeTranslations--;
@@ -547,11 +549,7 @@ function runQueue() {
     }
 }
 
-async function doTranslation(
-    message: Message,
-    content: string,
-    key = cacheKey(message, content),
-): Promise<TranslationValue> {
+async function doTranslation(content: string, key: string): Promise<TranslationValue> {
     const cached = getCached(key);
     if (cached) return cached;
 
@@ -570,11 +568,7 @@ async function doTranslation(
     }
 }
 
-function getTranslationWithKey(
-    message: Message,
-    content: string,
-    key: string,
-) {
+function getTranslationWithKey(content: string, key: string) {
     const cached = getCached(key);
     if (cached) return Promise.resolve(cached);
 
@@ -584,7 +578,6 @@ function getTranslationWithKey(
     const promise = new Promise<TranslationValue>((resolve, reject) => {
         queue.push({
             key,
-            message,
             content,
             resolve,
             reject,
@@ -599,7 +592,7 @@ function getTranslationWithKey(
 }
 
 function getTranslation(message: Message, content: string) {
-    return getTranslationWithKey(message, content, cacheKey(message, content));
+    return getTranslationWithKey(content, cacheKey(message, content));
 }
 
 function getContent(message: Message): string {
@@ -827,6 +820,8 @@ function TranslationAccessory({ message }: { message: Message }) {
                 color: "var(--text-default)",
                 opacity: 0.92,
                 lineHeight: 1.35,
+                // Keep the line breaks of lists, like Discord's own message content.
+                whiteSpace: "break-spaces",
             }}
         >
             {pluginSettings.showLabel && !pluginSettings.replaceOriginal && (
@@ -959,6 +954,112 @@ const channelContextPatch: NavContextMenuPatchCallback = (children, { channel }:
     );
 };
 
+// Channel-name translation: shown next to the original name in the channel list.
+// Works on the DOM (data-list-item-id + an attribute read by CSS) instead of patching
+// Discord's minified sidebar code, so Discord rebuilds don't break it.
+const NAME_GUILDS_KEY = "AutoTranslateChannels_nameGuildIds";
+const NAME_ATTR = "data-vc-atc-name";
+let nameGuildIds: string[] = [];
+let nameObserver: MutationObserver | null = null;
+let nameStyle: HTMLStyleElement | null = null;
+let nameFrame = 0;
+// Failed names are not retried until Discord restarts, to avoid a request/toast loop.
+const nameFailed = new Set<string>();
+
+async function loadNameGuildIds() {
+    const stored = await DataStore.get<string[]>(NAME_GUILDS_KEY);
+    nameGuildIds = Array.isArray(stored) ? stored : [];
+}
+
+function toggleNameGuild(guildId: string) {
+    nameGuildIds = nameGuildIds.includes(guildId)
+        ? nameGuildIds.filter(id => id !== guildId)
+        : [...nameGuildIds, guildId];
+    void DataStore.set(NAME_GUILDS_KEY, nameGuildIds);
+    scheduleChannelNames();
+}
+
+// The innermost element whose text is exactly the channel name.
+function findNameElement(root: Element, name: string): HTMLElement | null {
+    for (const el of root.querySelectorAll<HTMLElement>("*")) {
+        if (el.childElementCount === 0 && el.textContent?.trim() === name) return el;
+    }
+    return null;
+}
+
+function applyChannelNames() {
+    nameFrame = 0;
+    for (const item of document.querySelectorAll('[data-list-item-id^="channels___"]')) {
+        const channelId = item.getAttribute("data-list-item-id")!.slice("channels___".length);
+        const channel = ChannelStore.getChannel(channelId);
+        if (!channel?.name) continue;
+
+        const el = findNameElement(item, channel.name);
+        if (!el) continue;
+
+        const enabled = channel.guild_id && nameGuildIds.includes(channel.guild_id);
+        const key = `channel:${channelId}:${channel.name}:${settings.store.targetLanguage}`;
+        const cached = enabled ? getCached(key) : null;
+        const text = cached && cached.text.trim().toLowerCase() !== channel.name.toLowerCase() ? cached.text : null;
+
+        if (text) {
+            if (el.getAttribute(NAME_ATTR) !== text) {
+                el.setAttribute(NAME_ATTR, text);
+                el.title = `${channel.name} · ${text}`;
+            }
+        } else if (el.hasAttribute(NAME_ATTR)) {
+            el.removeAttribute(NAME_ATTR);
+            el.removeAttribute("title");
+        }
+
+        if (enabled && !cached && !nameFailed.has(key) && !looksLikeTargetLanguage(channel.name, settings.store.targetLanguage) && /\p{L}/u.test(channel.name)) {
+            // Hyphens are how Discord writes spaces in channel names.
+            getTranslationWithKey(channel.name.replace(/-/g, " "), key)
+                .then(scheduleChannelNames, () => nameFailed.add(key));
+        }
+    }
+}
+
+function scheduleChannelNames() {
+    if (!nameFrame) nameFrame = requestAnimationFrame(applyChannelNames);
+}
+
+function startChannelNames() {
+    nameStyle = document.createElement("style");
+    nameStyle.textContent = `[${NAME_ATTR}]::after{content:" · " attr(${NAME_ATTR});color:var(--text-muted);font-weight:400;}`;
+    document.head.append(nameStyle);
+    nameObserver = new MutationObserver(scheduleChannelNames);
+    nameObserver.observe(document.body, { childList: true, subtree: true });
+    scheduleChannelNames();
+}
+
+function stopChannelNames() {
+    nameObserver?.disconnect();
+    nameObserver = null;
+    nameStyle?.remove();
+    nameStyle = null;
+    cancelAnimationFrame(nameFrame);
+    nameFrame = 0;
+    document.querySelectorAll(`[${NAME_ATTR}]`).forEach(el => {
+        el.removeAttribute(NAME_ATTR);
+        el.removeAttribute("title");
+    });
+}
+
+const guildContextPatch: NavContextMenuPatchCallback = (children, { guild }: { guild?: { id: string; }; }) => {
+    if (!guild?.id) return;
+
+    const group = findGroupChildrenByChildId("privacy", children) ?? children;
+    group.push(
+        <Menu.MenuCheckboxItem
+            id="auto-translate-channel-names"
+            label={t("translateChannelNames")}
+            checked={nameGuildIds.includes(guild.id)}
+            action={() => toggleNameGuild(guild.id)}
+        />,
+    );
+};
+
 export default definePlugin({
     name: "AutoTranslateChannels",
     description: "Automatically translates messages in selected channels, and translates your outgoing messages per channel.",
@@ -994,6 +1095,7 @@ export default definePlugin({
 
     contextMenus: {
         "channel-context": channelContextPatch,
+        "guild-context": guildContextPatch,
     },
 
     flux: {
@@ -1033,10 +1135,13 @@ export default definePlugin({
         pluginStartedAt = Date.now();
         await loadChannelIds();
         await loadSendLanguages();
+        await loadNameGuildIds();
         await loadTranslationCache();
+        startChannelNames();
     },
 
     stop() {
+        stopChannelNames();
         originalVisibility.clear();
         replaceOriginalListeners.clear();
         replaceOriginalPatchActive = false;
