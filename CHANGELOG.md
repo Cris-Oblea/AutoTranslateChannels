@@ -1,3 +1,24 @@
+## 1.1.0 — 2026-12-01 (Cris-Oblea fork)
+
+### Added
+
+- Per-channel outgoing translation: right-click a channel → "Send messages in…" to send everything you write there in that language. If translation fails the message is not sent and the text stays in the chat box.
+- Interface language setting: English (default), Español, Русский. All menus and labels were previously hard-coded in Russian.
+
+### Changed
+
+- Default target language is now English (was Russian).
+- "Only New Messages" is now off by default, so channel history is translated while scrolling.
+
+### Fixed
+
+- Build failure on current Vencord: `Button` and `Text` moved from `@webpack/common` to `@components`.
+- Translated text was invisible on current Discord (used the removed `--text-normal` color variable; now `--text-default`).
+- "Replace Original" patch depended on minified variable names and broke on Discord rebuilds; it now matches any identifier.
+- Bulk message deletion never cleared cached translations (`handleMessageDeleteBulk` passed message IDs where objects were expected).
+- `useEffect` cleanups returned a boolean instead of nothing.
+- Invalid plugin tag `"Translation"` (not a Vencord plugin tag).
+
 ## 1.0.0 — 2026-08-16
 
 Initial public release.

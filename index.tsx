@@ -4,31 +4,97 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import * as DataStore from "@api/DataStore";
 import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
+import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
+import { Button } from "@components/Button";
+import { Text } from "@components/Text";
+import { settings as translateSettings } from "@plugins/translate/settings";
+import { TranslateIcon } from "@plugins/translate/TranslateIcon";
+import { translate, TranslationValue } from "@plugins/translate/utils";
 import definePlugin, { OptionType } from "@utils/types";
 import { Message } from "@vencord/discord-types";
 import {
-    Button,
     ChannelStore,
     GuildStore,
+    Menu,
     MessageStore,
     Parser,
     React,
     SelectedChannelStore,
-    Text,
     UserStore,
-    Menu,
 } from "@webpack/common";
-
-import { translate, TranslationValue } from "@plugins/translate/utils";
-import { settings as translateSettings } from "@plugins/translate/settings";
-import { TranslateIcon } from "@plugins/translate/TranslateIcon";
 
 const STORE_KEY = "AutoTranslateChannels_channelIds";
 
+const STRINGS = {
+    en: {
+        translation: "Translation",
+        enable: "Enable auto-translate",
+        disable: "Disable auto-translate",
+        sendIn: "Send messages in…",
+        noTranslation: "Don't translate",
+        showOriginal: "Show original",
+        hideOriginal: "Hide original",
+        channelsHeading: "Auto-translated channels",
+        addCurrent: "Add current channel",
+        alreadyAdded: "Current channel already added",
+        emptyList: "The list is empty. Open a channel and press “Add current channel”.",
+        remove: "Remove",
+        channel: "Channel",
+        unknownServer: "Unknown server",
+        directMessages: "Direct messages",
+    },
+    es: {
+        translation: "Traducción",
+        enable: "Activar autotraducción",
+        disable: "Desactivar autotraducción",
+        sendIn: "Enviar mensajes en…",
+        noTranslation: "Sin traducir",
+        showOriginal: "Ver original",
+        hideOriginal: "Ocultar original",
+        channelsHeading: "Canales con autotraducción",
+        addCurrent: "Agregar canal actual",
+        alreadyAdded: "El canal actual ya está agregado",
+        emptyList: "La lista está vacía. Abre un canal y pulsa «Agregar canal actual».",
+        remove: "Quitar",
+        channel: "Canal",
+        unknownServer: "Servidor desconocido",
+        directMessages: "Mensajes directos",
+    },
+    ru: {
+        translation: "Перевод",
+        enable: "Включить автоперевод",
+        disable: "Выключить автоперевод",
+        sendIn: "Отправлять сообщения на…",
+        noTranslation: "Без перевода",
+        showOriginal: "Оригинал",
+        hideOriginal: "Скрыть оригинал",
+        channelsHeading: "Каналы автоперевода",
+        addCurrent: "Добавить текущий канал",
+        alreadyAdded: "Текущий канал уже добавлен",
+        emptyList: "Список пуст. Открой нужный канал и нажми «Добавить текущий канал».",
+        remove: "Убрать",
+        channel: "Канал",
+        unknownServer: "Неизвестный сервер",
+        directMessages: "Личные сообщения",
+    },
+};
+
+function t(key: keyof typeof STRINGS.en) {
+    return (STRINGS[settings.store.uiLanguage as keyof typeof STRINGS] ?? STRINGS.en)[key];
+}
+
 const settings = definePluginSettings({
+    uiLanguage: {
+        type: OptionType.SELECT,
+        description: "Language of the plugin's menus and labels",
+        options: [
+            { label: "English", value: "en", default: true },
+            { label: "Español", value: "es" },
+            { label: "Русский", value: "ru" },
+        ],
+    },
     replaceOriginal: {
         type: OptionType.BOOLEAN,
         description: "Show the translation instead of the original message",
@@ -76,15 +142,15 @@ const settings = definePluginSettings({
     },
     onlyNewMessages: {
         type: OptionType.BOOLEAN,
-        description: "Translate only messages sent after the plugin started",
-        default: true,
+        description: "Translate only messages sent after the plugin started (turn off to translate channel history while scrolling)",
+        default: false,
     },
     targetLanguage: {
         type: OptionType.SELECT,
         description: "Language to translate messages into",
         options: [
-            { label: "Русский", value: "ru", default: true },
-            { label: "English", value: "en" },
+            { label: "English", value: "en", default: true },
+            { label: "Русский", value: "ru" },
             { label: "Deutsch", value: "de" },
             { label: "Français", value: "fr" },
             { label: "Español", value: "es" },
@@ -113,7 +179,7 @@ const settings = definePluginSettings({
     },
     showLabel: {
         type: OptionType.BOOLEAN,
-        description: "Show the 'Перевод' label when the original is visible",
+        description: "Show the 'Translation' label when the original is visible",
         default: true,
     },
 });
@@ -127,7 +193,7 @@ function emitChange() {
 
 function addListener(listener: () => void) {
     listeners.add(listener);
-    return () => listeners.delete(listener);
+    return () => { listeners.delete(listener); };
 }
 
 function isEnabled(channelId: string) {
@@ -151,6 +217,41 @@ function toggleChannel(channelId: string) {
         saveChannelIds(channelIds.filter(id => id !== channelId));
     } else {
         saveChannelIds([...channelIds, channelId]);
+    }
+}
+
+// Per-channel language for outgoing messages (channelId -> language code).
+const SEND_STORE_KEY = "AutoTranslateChannels_sendLanguages";
+let sendLanguages: Record<string, string> = {};
+
+async function loadSendLanguages() {
+    const stored = await DataStore.get<Record<string, string>>(SEND_STORE_KEY);
+    sendLanguages = stored && typeof stored === "object" ? stored : {};
+}
+
+function setSendLanguage(channelId: string, language: string | null) {
+    if (language) sendLanguages[channelId] = language;
+    else delete sendLanguages[channelId];
+    void DataStore.set(SEND_STORE_KEY, sendLanguages);
+}
+
+async function translateOutgoing(channelId: string, message: { content: string; }) {
+    const language = sendLanguages[channelId];
+    if (!language || !message.content.trim()) return;
+    // The global Translate auto-translate would translate the message a second time.
+    if (translateSettings.store.autoTranslate) return;
+
+    // translate() reads sentOutput synchronously before its network await.
+    const previousOutput = translateSettings.store.sentOutput;
+    try {
+        translateSettings.store.sentOutput = language;
+        const result = await translate("sent", message.content);
+        message.content = result.text;
+    } catch {
+        // Keep the Spanish text in the chat box instead of sending it untranslated.
+        return { cancel: true };
+    } finally {
+        translateSettings.store.sentOutput = previousOutput;
     }
 }
 
@@ -555,8 +656,8 @@ function handleMessageDelete({ id, channelId }: { id?: string; channelId?: strin
     }
 }
 
-function handleMessageDeleteBulk({ ids }: { ids?: string[] }) {
-    ids?.forEach(handleMessageDelete);
+function handleMessageDeleteBulk({ ids, channelId }: { ids?: string[]; channelId?: string }) {
+    ids?.forEach(id => handleMessageDelete({ id, channelId }));
 }
 
 
@@ -570,7 +671,7 @@ function emitReplaceOriginalChange() {
 
 function addReplaceOriginalListener(listener: () => void) {
     replaceOriginalListeners.add(listener);
-    return () => replaceOriginalListeners.delete(listener);
+    return () => { replaceOriginalListeners.delete(listener); };
 }
 
 function markReplaceOriginalPatchActive() {
@@ -616,7 +717,7 @@ function ReplaceOriginalContent({
     return (
         <div
             style={{
-                color: "var(--text-normal)",
+                color: "var(--text-default)",
                 fontFamily: "var(--font-primary)",
                 fontSize: 16,
                 lineHeight: "1.375",
@@ -723,7 +824,7 @@ function TranslationAccessory({ message }: { message: Message }) {
                 borderTop: pluginSettings.replaceOriginal
                     ? "none"
                     : "1px solid var(--background-modifier-accent)",
-                color: "var(--text-normal)",
+                color: "var(--text-default)",
                 opacity: 0.92,
                 lineHeight: 1.35,
             }}
@@ -736,7 +837,7 @@ function TranslationAccessory({ message }: { message: Message }) {
                         marginBottom: 2,
                     }}
                 >
-                    Перевод
+                    {t("translation")}
                 </div>
             )}
             {Parser.parse(result.text)}
@@ -763,8 +864,8 @@ function ChannelManager() {
         const channel = ChannelStore.getChannel(id);
         const guildId = channel?.guild_id ?? "direct";
         const guildName = channel?.guild_id
-            ? GuildStore.getGuild(channel.guild_id)?.name ?? "Неизвестный сервер"
-            : "Личные сообщения";
+            ? GuildStore.getGuild(channel.guild_id)?.name ?? t("unknownServer")
+            : t("directMessages");
 
         const group = groups.get(guildId) ?? { name: guildName, ids: [] };
         group.ids.push(id);
@@ -773,7 +874,7 @@ function ChannelManager() {
 
     return (
         <div style={{ marginTop: 12 }}>
-            <Text variant="text-md/bold">Каналы автоперевода</Text>
+            <Text size="md" weight="bold">{t("channelsHeading")}</Text>
 
             <div style={{ marginTop: 8, marginBottom: 12 }}>
                 <Button
@@ -781,23 +882,23 @@ function ChannelManager() {
                     onClick={addCurrentChannel}
                 >
                     {selectedChannelId && isEnabled(selectedChannelId)
-                        ? "Текущий канал уже добавлен"
-                        : "Добавить текущий канал"}
+                        ? t("alreadyAdded")
+                        : t("addCurrent")}
                 </Button>
             </div>
 
             {groups.size === 0 ? (
-                <Text variant="text-sm/normal" style={{ opacity: 0.65 }}>
-                    Список пуст. Открой нужный канал и нажми «Добавить текущий канал».
+                <Text size="sm" style={{ opacity: 0.65 }}>
+                    {t("emptyList")}
                 </Text>
             ) : (
                 Array.from(groups.entries()).map(([guildId, group]) => (
                     <div key={guildId} style={{ marginBottom: 16 }}>
-                        <Text variant="text-sm/bold">{group.name}</Text>
+                        <Text size="sm" weight="bold">{group.name}</Text>
 
                         {group.ids.map(id => {
                             const channel = ChannelStore.getChannel(id);
-                            const name = channel?.name ? `#${channel.name}` : `Канал ${id}`;
+                            const name = channel?.name ? `#${channel.name}` : `${t("channel")} ${id}`;
 
                             return (
                                 <div
@@ -810,12 +911,12 @@ function ChannelManager() {
                                         gap: 12,
                                     }}
                                 >
-                                    <Text variant="text-sm/normal">{name}</Text>
+                                    <Text size="sm">{name}</Text>
                                     <Button
-                                        size={Button.Sizes.SMALL}
+                                        size="small"
                                         onClick={() => toggleChannel(id)}
                                     >
-                                        Убрать
+                                        {t("remove")}
                                     </Button>
                                 </div>
                             );
@@ -840,16 +941,28 @@ const channelContextPatch: NavContextMenuPatchCallback = (children, { channel }:
     group.push(
         <Menu.MenuItem
             id="auto-translate-channel"
-            label={enabled ? "Выключить автоперевод" : "Включить автоперевод"}
+            label={enabled ? t("disable") : t("enable")}
             action={() => toggleChannel(channel.id)}
         />,
+        <Menu.MenuItem id="auto-translate-send" label={t("sendIn")}>
+            {[{ label: t("noTranslation"), value: "" }, ...settings.def.targetLanguage.options].map(({ label, value }) => (
+                <Menu.MenuRadioItem
+                    key={value}
+                    id={"auto-translate-send-" + (value || "off")}
+                    group="auto-translate-send"
+                    label={label}
+                    checked={(sendLanguages[channel.id] ?? "") === value}
+                    action={() => setSendLanguage(channel.id, value || null)}
+                />
+            ))}
+        </Menu.MenuItem>,
     );
 };
 
 export default definePlugin({
     name: "AutoTranslateChannels",
-    description: "Automatically translates messages in selected Discord channels.",
-    tags: ["Translation", "Chat", "Utility"],
+    description: "Automatically translates messages in selected channels, and translates your outgoing messages per channel.",
+    tags: ["Chat", "Utility"],
     authors: [{ name: "GaapJagen", id: 298466559033344008n }],
 
     dependencies: ["Translate"],
@@ -860,10 +973,11 @@ export default definePlugin({
 
     patches: [
         {
-            find: "childrenMessageContent:n,onMouseMove:L",
+            // \i instead of the minified names so the patch survives Discord rebuilds.
+            find: "childrenMessageContent:",
             replacement: {
-                match: /childrenMessageContent:n,onMouseMove:L/,
-                replace: "childrenMessageContent:$self.renderMessageContent(n,arguments[0].message),onMouseMove:L",
+                match: /(?<=childrenMessageContent:)(\i)(?=,onMouseMove:)/,
+                replace: "$self.renderMessageContent($1,arguments[0].message)",
             },
         },
     ],
@@ -888,6 +1002,8 @@ export default definePlugin({
         MESSAGE_DELETE_BULK: handleMessageDeleteBulk,
     },
 
+    onBeforeMessageSend: translateOutgoing,
+
     renderMessageAccessory({ message }) {
         return (
             <TranslationAccessory message={message} />
@@ -904,7 +1020,7 @@ export default definePlugin({
             if (!content) return null;
 
             return {
-                label: originalVisibility.get(message.id) ? "Скрыть оригинал" : "Оригинал",
+                label: originalVisibility.get(message.id) ? t("hideOriginal") : t("showOriginal"),
                 icon: TranslateIcon,
                 message,
                 channel: ChannelStore.getChannel(message.channel_id),
@@ -916,6 +1032,7 @@ export default definePlugin({
     async start() {
         pluginStartedAt = Date.now();
         await loadChannelIds();
+        await loadSendLanguages();
         await loadTranslationCache();
     },
 

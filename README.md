@@ -4,9 +4,14 @@ Automatically translate messages in selected Discord channels.
 
 AutoTranslateChannels is an unofficial Vencord userplugin that automatically translates messages in channels you choose, while giving you control over the target language, translation behavior, caching, concurrency and original-message display.
 
+> **This is a fork** of [GaapJagen/AutoTranslateChannels](https://github.com/GaapJagen/AutoTranslateChannels). It adds per-channel translation of outgoing messages, a selectable interface language (English by default), compatibility fixes for current Vencord and Discord, and bug fixes. See [CHANGELOG.md](CHANGELOG.md).
+
 ## Features
 
 - Automatic translation in selected Discord channels
+- **Per-channel outgoing translation:** write in your language and send in the channel's language
+- **Interface language:** English (default), Español, Русский
+- Translates channel history as you scroll (not only new messages)
 - Replace the original message with its translation
 - Show the original message on demand
 - Translate only messages that are not already in the selected target language
@@ -77,7 +82,7 @@ Open a terminal in your Vencord directory and run:
 
 ```bash
 cd src/userplugins
-git clone https://github.com/GaapJagen/AutoTranslateChannels.git
+git clone https://github.com/Cris-Oblea/AutoTranslateChannels.git
 cd ../..
 pnpm build
 ```
@@ -128,9 +133,13 @@ After building Vencord, enable **Translate** and **AutoTranslateChannels**.
 
 AutoTranslateChannels provides the following settings:
 
+### Interface Language
+
+Language of the plugin's own menus and labels: English (default), Español or Русский.
+
 ### Target Language
 
-The language all translated messages should be translated into.
+The language all translated messages should be translated into. Defaults to English.
 
 ### Replace Original
 
@@ -151,6 +160,8 @@ Language detection is heuristic, especially for very short messages.
 ### Only New Messages
 
 Only automatically translate messages that arrive after the plugin is enabled.
+
+Off by default, so older messages are translated as they appear while you scroll up through a channel.
 
 ### Max Concurrent
 
@@ -198,6 +209,14 @@ AutoTranslateChannels has separate channel management controls.
 Use the channel context menu to enable or disable automatic translation for individual channels.
 
 Channel management is independent from the translation settings themselves.
+
+### Sending messages in the channel's language
+
+Right-click a channel → **Send messages in…** and pick a language. From then on, everything you send in that channel is translated into that language before it is sent. Each channel remembers its own language; pick **Don't translate** to turn it off.
+
+- If the translation fails, the message is **not sent** and your text stays in the chat box, so it is never sent untranslated by accident.
+- Leave the Translate plugin's own global auto-translate (the chat-bar icon) **off**; while it is on, this per-channel option does nothing, to avoid translating twice.
+- Google Translate is the supported provider. Machine translation can sound unnatural, especially into Japanese.
 
 ## How translation works
 
@@ -319,8 +338,10 @@ See [LICENSE](LICENSE).
 
 Created as a community Vencord UserPlugin using Vencord's plugin and translation APIs.
 
+Original plugin by [GaapJagen](https://github.com/GaapJagen/AutoTranslateChannels). Fork maintained by [Cris-Oblea](https://github.com/Cris-Oblea).
+
 ## Links
 
-- Repository: https://github.com/GaapJagen/AutoTranslateChannels
-- Releases: https://github.com/GaapJagen/AutoTranslateChannels/releases
+- Repository (this fork): https://github.com/Cris-Oblea/AutoTranslateChannels
+- Original repository: https://github.com/GaapJagen/AutoTranslateChannels
 - Vencord custom plugin documentation: https://docs.vencord.dev/installing/custom-plugins/
